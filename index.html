@@ -984,6 +984,117 @@ onclick="guardarVenta()">
     </div>
 
 </div>
+<!-- MODAL ESTADO DE CLIENTES -->
+
+<div
+    id="modalEstadoClientes"
+    class="modal"
+    style="display:none;">
+
+    <div
+        class="modal-content"
+        style="
+            width:95%;
+            max-width:800px;
+            max-height:90vh;
+            display:flex;
+            flex-direction:column;
+        ">
+
+        <!-- ENCABEZADO -->
+
+        <h2
+            style="
+                text-align:center;
+                color:#ff7a00;
+                margin-bottom:20px;
+            ">
+
+            👥 ESTADO DE CLIENTES
+
+        </h2>
+
+
+        <!-- PESTAÑAS -->
+
+        <div
+            style="
+                display:flex;
+                gap:8px;
+                margin-bottom:15px;
+            ">
+
+            <button
+                id="btnClientesActivos"
+                class="btn-main"
+                style="flex:1"
+                onclick="mostrarGrupoClientes('activo')">
+
+                🟢 ACTIVOS
+                <span id="contadorActivos">0</span>
+
+            </button>
+
+
+            <button
+                id="btnClientesProximos"
+                class="btn-sec"
+                style="flex:1"
+                onclick="mostrarGrupoClientes('proximo')">
+
+                🟡 PRÓXIMOS
+                <span id="contadorProximos">0</span>
+
+            </button>
+
+
+            <button
+                id="btnClientesAtrasados"
+                class="btn-sec"
+                style="flex:1"
+                onclick="mostrarGrupoClientes('atrasado')">
+
+                🔴 ATRASADOS
+                <span id="contadorAtrasados">0</span>
+
+            </button>
+
+        </div>
+
+
+        <!-- CONTENIDO CON SCROLL -->
+
+        <div
+    id="contenidoEstadoClientes"
+    style="
+        flex:1;
+        overflow-y:auto;
+        min-height:0;
+        padding:5px;
+        background:#f8fafc;
+        background-image:none;
+        border-radius:10px;
+    ">
+
+            Calculando clientes...
+
+        </div>
+
+
+        <!-- BOTÓN CERRAR -->
+
+        <button
+            class="btn-sec"
+            style="margin-top:15px"
+            onclick="cerrarEstadoClientes()">
+
+            Cerrar
+
+        </button>
+
+    </div>
+
+</div>
 <!-- MODAL -->
 <div class="modal" id="modal">
 <div class="modal-content">
@@ -1015,6 +1126,13 @@ margin-bottom:10px;
     onclick="abrirCRMClientes()">
 
     👤 CLIENTES
+
+</button>
+<button
+    class="btn-main"
+    onclick="abrirEstadoClientes()">
+
+    📊 ESTADO CLIENTES
 
 </button>
 <input id="buscarAdmin" placeholder="BUSCAR NOMBRE / CELULAR / FECHA">
@@ -1080,6 +1198,21 @@ let descuentoActual = 0;
 let DIAS_BLOQUEO_RULETA = 60;
 // 🔥 Producto seleccionado para ingresar stock
 let stockSeleccionado = "";
+//---------------------------------------
+// ESTADO DE CLIENTES
+//---------------------------------------
+
+let clientesEstado = {
+
+    activo:[],
+
+    proximo:[],
+
+    atrasado:[]
+
+};
+
+let grupoClientesActual = "activo";
 //==================================================
 // BUSCADOR DE LA FICHA DEL CLIENTE
 //==================================================
@@ -1650,6 +1783,730 @@ ${htmlCompras}
 `;
 
 }
+//==================================================
+// ABRIR ESTADO DE CLIENTES
+//==================================================
+
+window.abrirEstadoClientes = async function(){
+
+    try{
+
+        document.getElementById(
+            "modalEstadoClientes"
+        ).style.display = "flex";
+
+
+        document.getElementById(
+            "contenidoEstadoClientes"
+        ).innerHTML = `
+        
+<div style="
+    text-align:center;
+    padding:30px;
+">
+
+    ⏳ Analizando historial de clientes...
+
+</div>
+
+`;
+
+
+        //---------------------------------------
+        // OBTENER TODAS LAS VENTAS
+        //---------------------------------------
+
+        const snapVentas = await getDocs(
+
+            collection(db,"ventas")
+
+        );
+
+
+        //---------------------------------------
+        // AGRUPAR VENTAS POR CLIENTE
+        //---------------------------------------
+
+        let clientes = {};
+
+
+        snapVentas.forEach(doc=>{
+
+            const venta = doc.data();
+
+            if(!venta.celular)
+                return;
+
+
+            const celularCliente =
+                String(venta.celular).trim();
+
+
+            if(!clientes[celularCliente]){
+
+                clientes[celularCliente] = [];
+
+            }
+
+
+            clientes[celularCliente].push(venta);
+
+        });
+
+
+        //---------------------------------------
+        // REINICIAR GRUPOS
+        //---------------------------------------
+
+        clientesEstado = {
+
+            activo:[],
+
+            proximo:[],
+
+            atrasado:[]
+
+        };
+
+
+        //---------------------------------------
+        // ANALIZAR CADA CLIENTE
+        //---------------------------------------
+
+        Object.keys(clientes).forEach(celular=>{
+
+            const ventasCliente =
+                clientes[celular];
+
+
+            //-----------------------------------
+            // SE NECESITAN AL MENOS 2 COMPRAS
+            //-----------------------------------
+
+            if(ventasCliente.length < 2)
+                return;
+
+
+            //-----------------------------------
+            // ORDENAR:
+            // MÁS RECIENTE → MÁS ANTIGUA
+            //-----------------------------------
+
+            ventasCliente.sort((a,b)=>
+                b.fecha.localeCompare(a.fecha)
+            );
+
+
+            //-----------------------------------
+            // ÚLTIMA COMPRA
+            //-----------------------------------
+
+            const ultimaCompra =
+                new Date(
+                    ventasCliente[0]
+                        .fecha
+                        .replace(" ","T")
+                );
+
+
+            const ahora = new Date();
+
+
+            let diasDesdeUltimaCompra =
+                Math.floor(
+
+                    (ahora - ultimaCompra)
+
+                    /
+
+                    (1000 * 60 * 60 * 24)
+
+                );
+
+
+            if(diasDesdeUltimaCompra < 0)
+                diasDesdeUltimaCompra = 0;
+
+
+            //-----------------------------------
+            // CALCULAR DIFERENCIAS
+            //-----------------------------------
+
+            let diferencias = [];
+
+
+            for(
+                let i=0;
+                i<ventasCliente.length-1;
+                i++
+            ){
+
+                const fechaNueva =
+                    new Date(
+
+                        ventasCliente[i]
+                            .fecha
+                            .replace(" ","T")
+
+                    );
+
+
+                const fechaAnterior =
+                    new Date(
+
+                        ventasCliente[i+1]
+                            .fecha
+                            .replace(" ","T")
+
+                    );
+
+
+                const diferencia =
+
+                    (fechaNueva - fechaAnterior)
+
+                    /
+
+                    (1000 * 60 * 60 * 24);
+
+
+                if(diferencia >= 0){
+
+                    diferencias.push(
+                        diferencia
+                    );
+
+                }
+
+            }
+
+
+            //-----------------------------------
+            // PROMEDIO DE DÍAS
+            //-----------------------------------
+
+            if(diferencias.length === 0)
+                return;
+
+
+            const promedioDiasCompra =
+
+                diferencias.reduce(
+                    (a,b)=>a+b,
+                    0
+                )
+
+                /
+
+                diferencias.length;
+
+
+            //-----------------------------------
+            // DATOS DEL CLIENTE
+            //-----------------------------------
+
+            const cliente =
+                ventasCliente[0];
+
+
+            let estado = "";
+
+
+            const datosCliente = {
+
+                nombre:
+                    cliente.nombre || "-",
+
+                celular:
+
+                    celular,
+
+                direccion:
+
+                    cliente.direccion || "-",
+
+                totalCompras:
+
+                    ventasCliente.length,
+
+                diasDesdeUltimaCompra:
+
+                    diasDesdeUltimaCompra,
+
+                promedioDiasCompra:
+
+                    promedioDiasCompra,
+
+                ultimaCompra:
+
+                    cliente.fecha,
+
+                retraso:
+
+                    0
+
+            };
+
+
+            //-----------------------------------
+            // CLASIFICAR CLIENTE
+            //-----------------------------------
+
+            if(
+
+                diasDesdeUltimaCompra
+
+                <=
+
+                promedioDiasCompra
+
+            ){
+
+                estado = "activo";
+
+            }
+
+
+            else if(
+
+                diasDesdeUltimaCompra
+
+                <=
+
+                promedioDiasCompra * 1.20
+
+            ){
+
+                estado = "proximo";
+
+            }
+
+
+            else{
+
+                estado = "atrasado";
+
+
+                datosCliente.retraso =
+
+                    diasDesdeUltimaCompra
+
+                    -
+
+                    promedioDiasCompra;
+
+            }
+
+
+            //-----------------------------------
+            // GUARDAR CLIENTE
+            //-----------------------------------
+
+            clientesEstado[estado].push(
+
+                datosCliente
+
+            );
+
+        });
+
+
+        //---------------------------------------
+        // ORDENAR LOS GRUPOS
+        //---------------------------------------
+
+
+        // ACTIVOS:
+        // los que compraron más recientemente
+
+        clientesEstado.activo.sort(
+
+            (a,b)=>
+
+                a.diasDesdeUltimaCompra
+
+                -
+
+                b.diasDesdeUltimaCompra
+
+        );
+
+
+        // PRÓXIMOS:
+        // los más cercanos a superar su frecuencia
+
+        clientesEstado.proximo.sort(
+
+            (a,b)=>{
+
+                const diferenciaA =
+
+                    a.promedioDiasCompra
+
+                    -
+
+                    a.diasDesdeUltimaCompra;
+
+
+                const diferenciaB =
+
+                    b.promedioDiasCompra
+
+                    -
+
+                    b.diasDesdeUltimaCompra;
+
+
+                return diferenciaA - diferenciaB;
+
+            }
+
+        );
+
+
+        // ATRASADOS:
+        // primero los más atrasados
+
+        clientesEstado.atrasado.sort(
+
+            (a,b)=>
+
+                b.retraso
+
+                -
+
+                a.retraso
+
+        );
+
+
+        //---------------------------------------
+        // ACTUALIZAR CONTADORES
+        //---------------------------------------
+
+        document.getElementById(
+            "contadorActivos"
+        ).innerText =
+
+            clientesEstado.activo.length;
+
+
+        document.getElementById(
+            "contadorProximos"
+        ).innerText =
+
+            clientesEstado.proximo.length;
+
+
+        document.getElementById(
+            "contadorAtrasados"
+        ).innerText =
+
+            clientesEstado.atrasado.length;
+
+
+        //---------------------------------------
+        // MOSTRAR ACTIVOS POR DEFECTO
+        //---------------------------------------
+
+        mostrarGrupoClientes(
+
+            grupoClientesActual
+
+        );
+
+    }
+
+    catch(error){
+
+        console.error(
+            "Error estado clientes:",
+            error
+        );
+
+
+        alert(
+            "Error cargando estado de clientes"
+        );
+
+    }
+
+};
+//==================================================
+// MOSTRAR GRUPO DE CLIENTES
+//==================================================
+
+window.mostrarGrupoClientes = function(grupo){
+
+    grupoClientesActual = grupo;
+
+
+    const contenido =
+        document.getElementById(
+            "contenidoEstadoClientes"
+        );
+
+
+    const lista =
+        clientesEstado[grupo] || [];
+
+
+    //---------------------------------------
+    // MENSAJE SI NO HAY CLIENTES
+    //---------------------------------------
+
+    if(lista.length === 0){
+
+        contenido.innerHTML = `
+
+<div style="
+    text-align:center;
+    padding:30px;
+    color:#777;
+">
+
+    No hay clientes en esta categoría.
+
+</div>
+
+`;
+
+        return;
+
+    }
+
+
+    //---------------------------------------
+    // CREAR TARJETAS
+    //---------------------------------------
+
+    let html = "";
+
+
+    lista.forEach(cliente=>{
+
+
+        let color = "";
+
+        let tituloEstado = "";
+
+        let informacionExtra = "";
+
+
+        //-----------------------------------
+        // ESTADO
+        //-----------------------------------
+
+        if(grupo === "activo"){
+
+            color = "#27ae60";
+
+            tituloEstado =
+                "🟢 CLIENTE ACTIVO";
+
+        }
+
+
+        if(grupo === "proximo"){
+
+            color = "#f39c12";
+
+            tituloEstado =
+                "🟡 PRÓXIMO A COMPRAR";
+
+        }
+
+
+        if(grupo === "atrasado"){
+
+            color = "#e74c3c";
+
+            tituloEstado =
+                "🔴 CLIENTE ATRASADO";
+
+
+            informacionExtra = `
+
+<div style="
+    margin-top:8px;
+    color:#e74c3c;
+    font-weight:bold;
+">
+
+    ⚠️ Aproximadamente
+    ${cliente.retraso.toFixed(1)}
+    días fuera de su frecuencia habitual
+
+</div>
+
+`;
+
+        }
+
+
+        //-----------------------------------
+        // TARJETA
+        //-----------------------------------
+
+        html += `
+
+<div style="
+    background:#ffffff;
+    border-radius:12px;
+    padding:15px;
+    margin-bottom:12px;
+    box-shadow:0 2px 8px rgba(0,0,0,.08);
+">
+
+    <!-- ENCABEZADO DE LA TARJETA -->
+
+    <div style="
+        display:flex;
+        justify-content:space-between;
+        align-items:center;
+        gap:10px;
+    ">
+
+        <div style="
+            font-size:17px;
+            font-weight:bold;
+            color:#333;
+        ">
+
+            👤 ${cliente.nombre}
+
+        </div>
+
+
+        <div style="
+            color:${color};
+            font-size:12px;
+            font-weight:bold;
+            text-align:right;
+        ">
+
+            ${tituloEstado}
+
+        </div>
+
+    </div>
+
+
+    <!-- CELULAR -->
+
+    <div style="
+        margin-top:10px;
+    ">
+
+        📞 ${cliente.celular}
+
+    </div>
+
+
+    <!-- COMPRAS -->
+
+    <div style="
+        margin-top:5px;
+    ">
+
+        🛒 Compras:
+        <b>${cliente.totalCompras}</b>
+
+    </div>
+
+
+    <!-- ÚLTIMA COMPRA -->
+
+    <div style="
+        margin-top:5px;
+    ">
+
+        ⏱️ Última compra:
+        <b>
+            Hace
+            ${cliente.diasDesdeUltimaCompra}
+            días
+        </b>
+
+    </div>
+
+
+    <!-- FRECUENCIA -->
+
+    <div style="
+        margin-top:5px;
+    ">
+
+        🔄 Compra habitual:
+        <b>
+            Cada
+            ${cliente.promedioDiasCompra.toFixed(1)}
+            días
+        </b>
+
+    </div>
+
+
+    ${informacionExtra}
+
+
+    <!-- BOTÓN -->
+
+    <button
+        class="btn-main"
+        style="
+            width:100%;
+            margin-top:12px;
+        "
+        onclick="abrirFichaDesdeEstado('${cliente.celular}')">
+
+        👤 VER FICHA
+
+    </button>
+
+
+</div>
+
+`;
+
+    });
+
+
+    //---------------------------------------
+    // MOSTRAR TARJETAS
+    //---------------------------------------
+
+    contenido.innerHTML = html;
+
+};
+window.cerrarEstadoClientes = function(){
+
+    document.getElementById(
+        "modalEstadoClientes"
+    ).style.display = "none";
+
+};
+//==================================================
+// ABRIR FICHA DESDE ESTADO DE CLIENTES
+//==================================================
+
+window.abrirFichaDesdeEstado = async function(celular){
+
+    // CERRAR ESTADO DE CLIENTES
+
+    cerrarEstadoClientes();
+
+
+    // ABRIR LA VENTANA CRM
+
+    abrirCRMClientes();
+
+
+    // CARGAR LA FICHA DEL CLIENTE
+
+    await mostrarFichaCliente(celular);
+
+};
 //==================================================
 // FUNCIONES TEMPORALES DEL INVENTARIO
 //==================================================
