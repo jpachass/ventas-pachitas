@@ -5304,203 +5304,259 @@ buscarAdmin.oninput=function(){
     });
 };
 window.ventasPorDiaGlobal = {};
-function generarDashboard(
-    docs,
-    clientesDocs
-){
-    let ventasPorDia = {};
+window.chartSemanal = null;
+
+function generarDashboard(docs, clientesDocs){
+    const ventasPorDia = {};
     window.ventasPorDiaGlobal = ventasPorDia;
-    let ventasPorMes = {};
-    let ventasPorMarca = {};
-    let ventasPorValvula = {};
-    let ventasPorPago = {};
+
+    const ventasPorMes = {};
+    const balonesPorMarca = {};
+    const balonesPorValvula = {};
+    const ventasPorPago = {};
+
     let totalHoy = 0;
     let totalMes = 0;
     let totalGeneral = 0;
     let totalBalones = 0;
     let totalCupones = 0;
     let totalCuponesEntregados = 0;
+    const clientesUnicos = new Set();
 
-   let clientesUnicos = new Set();
-let totalClientesRegistrados =
-    clientesDocs.length;
+    const hoy = new Date().toLocaleString("sv-SE", {
+        timeZone:"America/Lima"
+    }).slice(0,10);
+    const mes = hoy.slice(0,7);
 
-let hoy = new Date()
-.toLocaleString("sv-SE",{timeZone:"America/Lima"})
-.slice(0,10);
+    // Convierte fechas guardadas como "YYYY-MM-DD HH:mm:ss"
+    // sin desplazar el día por diferencias de zona horaria.
+    const obtenerFechaVenta = (valor) => {
+        if(!valor) return "";
+        if(typeof valor === "string") return valor.slice(0,10);
+        if(valor?.seconds){
+            const d = new Date(valor.seconds * 1000);
+            return d.toLocaleString("sv-SE", {
+                timeZone:"America/Lima"
+            }).slice(0,10);
+        }
+        return "";
+    };
 
-let mes = hoy.slice(0,7);
+    docs.forEach(docu => {
+        const v = docu.data ? docu.data() : docu;
+        if(!v || v.activo === false) return;
 
-    docs.forEach(docu=>{
- let v = docu.data();
-if(v.ruletaID){
-    totalCuponesEntregados++;
-}
+        const total = Number(v.total) || 0;
+        const cantidad = Number(v.cantidad) || 0;
+        const fecha = obtenerFechaVenta(v.fecha);
+        if(!fecha) return;
 
-        let total = Number(v.total) || 0;
-totalGeneral += total;
+        totalGeneral += total;
+        totalBalones += cantidad;
 
-        let fecha = (v.fecha || "").slice(0,10);
-let mesVenta = fecha.slice(0,7);
+        if(v.ruletaID) totalCuponesEntregados++;
+        if(Number(v.descuento || 0) > 0) totalCupones++;
 
-ventasPorMes[mesVenta] =
-    (ventasPorMes[mesVenta] || 0) + total;
+        if(String(v.celular || "").trim()){
+            clientesUnicos.add(String(v.celular).trim());
+        }
 
-ventasPorValvula[v.valvula || "SIN DATO"] =
-    (ventasPorValvula[v.valvula || "SIN DATO"] || 0)
-    + total;
+        ventasPorDia[fecha] = (ventasPorDia[fecha] || 0) + total;
 
-clientesUnicos.add(v.celular || "");
+        const mesVenta = fecha.slice(0,7);
+        ventasPorMes[mesVenta] = (ventasPorMes[mesVenta] || 0) + total;
 
-totalBalones += Number(v.cantidad ?? 0);
+        if(fecha === hoy) totalHoy += total;
+        if(mesVenta === mes) totalMes += total;
 
-if(Number(v.descuento ?? 0) > 0){
-    totalCupones++;
-}
-if(fecha.slice(0,10) === hoy){
-    totalHoy += total;
-}
+        const marca = String(v.marca || "SIN DATO").trim().toUpperCase();
+        const valvula = String(v.valvula || "SIN DATO").trim().toUpperCase();
+        const pago = String(v.pago || "SIN DATO").trim().toUpperCase();
 
-if(fecha.slice(0,7) === mes){
-    totalMes += total;
-}
-        // VENTAS POR DÍA
-        ventasPorDia[fecha] =
-            (ventasPorDia[fecha] || 0) + total;
+        // Para marcas y válvulas contamos BALONES, no soles.
+        balonesPorMarca[marca] = (balonesPorMarca[marca] || 0) + cantidad;
+        balonesPorValvula[valvula] = (balonesPorValvula[valvula] || 0) + cantidad;
 
-        // MARCAS
-        ventasPorMarca[v.marca] =
-            (ventasPorMarca[v.marca] || 0) + total;
-
-        // PAGOS
-        ventasPorPago[v.pago] =
-            (ventasPorPago[v.pago] || 0) + total;
+        // En métodos de pago sí mostramos importe vendido.
+        ventasPorPago[pago] = (ventasPorPago[pago] || 0) + total;
     });
-document.getElementById("kpiHoy").innerText =
-    "S/. " + Number(totalHoy).toLocaleString("en-US",{
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-    });
-document.getElementById("kpiMes").innerText =
-       "S/. " + Number(totalMes).toLocaleString("en-US",{
-        minimumFractionDigits:2,
-        maximumFractionDigits:2
-    });
-document.getElementById("kpiTotalGeneral").innerText =
-       "S/. " + Number(totalGeneral).toLocaleString("en-US",{
+
+    const formatoSoles = n => "S/. " + Number(n || 0).toLocaleString("es-PE", {
         minimumFractionDigits:2,
         maximumFractionDigits:2
     });
 
-document.getElementById(
-    "kpiClientesCompradores"
-).innerText = clientesUnicos.size;
+    document.getElementById("kpiHoy").innerText = formatoSoles(totalHoy);
+    document.getElementById("kpiMes").innerText = formatoSoles(totalMes);
+    document.getElementById("kpiTotalGeneral").innerText = formatoSoles(totalGeneral);
+    document.getElementById("kpiClientesCompradores").innerText = clientesUnicos.size;
+    document.getElementById("kpiClientesRegistrados").innerText = clientesDocs.length;
+    document.getElementById("kpiBalones").innerText = totalBalones.toLocaleString("es-PE");
+    document.getElementById("kpiCupones").innerText = totalCupones;
+    document.getElementById("kpiCuponesEntregados").innerText = totalCuponesEntregados;
 
-document.getElementById(
-    "kpiClientesRegistrados"
-).innerText = totalClientesRegistrados;
+    document.getElementById("kpiNormal").innerText =
+        (balonesPorValvula["NORMAL"] || 0).toLocaleString("es-PE");
+    document.getElementById("kpiPremium").innerText =
+        (balonesPorValvula["PREMIUM"] || 0).toLocaleString("es-PE");
 
-document.getElementById("kpiBalones").innerText =
-    totalBalones;
+    // Semanas de lunes a domingo: últimas 7 semanas, incluida la actual.
+    const partesHoy = hoy.split("-").map(Number);
+    const fechaHoyUTC = new Date(Date.UTC(partesHoy[0], partesHoy[1]-1, partesHoy[2]));
+    const diaSemana = (fechaHoyUTC.getUTCDay() + 6) % 7; // lunes = 0
+    const lunesActual = new Date(fechaHoyUTC);
+    lunesActual.setUTCDate(lunesActual.getUTCDate() - diaSemana);
 
-document.getElementById("kpiCupones").innerText =
-    totalCupones;
-document.getElementById(
-    "kpiCuponesEntregados"
-).innerText = totalCuponesEntregados;
-    // DESTRUIR GRÁFICOS ANTERIORES
-if(window.chartDia) window.chartDia.destroy();
-if(window.chartMes) window.chartMes.destroy();
-if(window.chartMarca) window.chartMarca.destroy();
-if(window.chartValvula) window.chartValvula.destroy();
-if(window.chartPago) window.chartPago.destroy();
+    const semanas = [];
+    for(let i=6; i>=0; i--){
+        const inicio = new Date(lunesActual);
+        inicio.setUTCDate(inicio.getUTCDate() - (i * 7));
+        const fin = new Date(inicio);
+        fin.setUTCDate(fin.getUTCDate() + 6);
 
-// 📈 VENTAS POR DÍA
-setTimeout(() => {
-    actualizarGraficoDias();
-}, 100);
-window.chartMes = new Chart(
-    document.getElementById("graficoMeses"),
-    {
+        const clave = inicio.toISOString().slice(0,10);
+        const claveFin = fin.toISOString().slice(0,10);
+        semanas.push({
+            inicio:clave,
+            fin:claveFin,
+            etiqueta:inicio.toLocaleDateString("es-PE", {
+                day:"2-digit", month:"short", timeZone:"UTC"
+            }),
+            total:0
+        });
+    }
+
+    // Asigna cada venta a su semana (lunes-domingo).
+    Object.entries(ventasPorDia).forEach(([fecha, total]) => {
+        const p = fecha.split("-").map(Number);
+        const d = new Date(Date.UTC(p[0], p[1]-1, p[2]));
+        const offset = (d.getUTCDay() + 6) % 7;
+        d.setUTCDate(d.getUTCDate() - offset);
+        const lunes = d.toISOString().slice(0,10);
+        const semana = semanas.find(s => s.inicio === lunes);
+        if(semana) semana.total += total;
+    });
+
+    // Destruir instancias previas para evitar superposición al reabrir dashboard.
+    ["chartDia","chartMes","chartMarca","chartValvula","chartPago","chartSemanal"].forEach(k => {
+        if(window[k]){
+            window[k].destroy();
+            window[k] = null;
+        }
+    });
+
+    const canvasSemanal = document.getElementById("graficoVentasSemana");
+    if(canvasSemanal){
+        window.chartSemanal = new Chart(canvasSemanal, {
+            type:"bar",
+            data:{
+                labels:semanas.map(s => s.etiqueta),
+                datasets:[{
+                    label:"Ventas (S/.)",
+                    data:semanas.map(s => Number(s.total.toFixed(2))),
+                    borderWidth:1,
+                    borderRadius:7
+                }]
+            },
+            options:{
+                responsive:true,
+                maintainAspectRatio:false,
+                plugins:{
+                    legend:{display:false},
+                    tooltip:{
+                        callbacks:{
+                            label:ctx => "Ventas: " + formatoSoles(ctx.raw)
+                        }
+                    }
+                },
+                scales:{
+                    y:{
+                        beginAtZero:true,
+                        ticks:{
+                            callback:value => "S/ " + value
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Gráfico mensual (importe en soles).
+    window.chartMes = new Chart(document.getElementById("graficoMeses"), {
         type:"line",
         data:{
             labels:Object.keys(ventasPorMes).sort(),
             datasets:[{
                 label:"Ventas por Mes",
-                data:Object.keys(ventasPorMes)
-                    .sort()
-                    .map(m => ventasPorMes[m]),
-                borderWidth:4,
+                data:Object.keys(ventasPorMes).sort().map(m => ventasPorMes[m]),
+                borderWidth:3,
                 tension:0.3,
                 fill:false
             }]
         },
         options:{
             responsive:true,
-            plugins:{
-                legend:{
-                    display:false
-                }
-            }
+            plugins:{legend:{display:false}}
         }
-    }
-);
-    // 🏷️ VENTAS POR MARCA
-window.chartMarca = new Chart(
-    document.getElementById("graficoMarcas"),
-    {
+    });
+
+    // Marca: cantidad de balones vendidos.
+    window.chartMarca = new Chart(document.getElementById("graficoMarcas"), {
         type:"bar",
         data:{
-            labels:Object.keys(ventasPorMarca),
+            labels:Object.keys(balonesPorMarca),
             datasets:[{
-                label:"Ventas por Marca",
-                data:Object.values(ventasPorMarca),
+                label:"Balones vendidos",
+                data:Object.values(balonesPorMarca),
+                borderWidth:1,
+                borderRadius:6
+            }]
+        },
+        options:{
+            responsive:true,
+            plugins:{
+                legend:{display:false},
+                tooltip:{callbacks:{label:ctx => ctx.raw + " balones"}}
+            },
+            scales:{y:{beginAtZero:true,ticks:{precision:0}}}
+        }
+    });
+
+    // Válvula: cantidad de balones vendidos.
+    window.chartValvula = new Chart(document.getElementById("graficoValvulas"), {
+        type:"doughnut",
+        data:{
+            labels:Object.keys(balonesPorValvula),
+            datasets:[{
+                label:"Balones vendidos",
+                data:Object.values(balonesPorValvula),
                 borderWidth:2
             }]
         },
         options:{
             responsive:true,
             plugins:{
-                legend:{
-                    display:false
-                }
+                legend:{position:"bottom"},
+                tooltip:{callbacks:{label:ctx => ctx.label + ": " + ctx.raw + " balones"}}
             }
         }
-    }
-);
-window.chartValvula = new Chart(
-    document.getElementById("graficoValvulas"),
-    {
+    });
+
+    // Métodos de pago: importe vendido.
+    window.chartPago = new Chart(document.getElementById("graficoPagos"), {
         type:"doughnut",
         data:{
-            labels:Object.keys(ventasPorValvula),
-            datasets:[{
-                data:Object.values(ventasPorValvula)
-            }]
+            labels:Object.keys(ventasPorPago),
+            datasets:[{data:Object.values(ventasPorPago),borderWidth:2}]
         },
         options:{
             responsive:true,
-            plugins:{
-                legend:{
-                    position:"bottom"
-                }
-            }
+            plugins:{legend:{position:"bottom"}}
         }
-    }
-);
-    // 💳 MÉTODOS DE PAGO
-    window.chartPago = new Chart(
-        document.getElementById("graficoPagos"),
-        {
-            type:"doughnut",
-            data:{
-                labels:Object.keys(ventasPorPago),
-                datasets:[{
-                    data:Object.values(ventasPorPago)
-                }]
-            }
-        }
-    );
+    });
+
+    // Mantiene disponible el filtro del gráfico diario.
+    setTimeout(() => actualizarGraficoDias(), 100);
 }
 window.actualizarGraficoDias = function(){
 
@@ -5847,6 +5903,15 @@ margin-bottom:15px;
         <h4>📦 BALONES</h4>
         <p id="kpiBalones">0</p>
     </div>
+    <div class="box hoy">
+        <h4>🔧 NORMAL</h4>
+        <p id="kpiNormal">0</p>
+    </div>
+
+    <div class="box mes">
+        <h4>⭐ PREMIUM</h4>
+        <p id="kpiPremium">0</p>
+    </div>
 
     <div class="box mes">
         <h4>🎁 CUPONES USADOS</h4>
@@ -5857,6 +5922,19 @@ margin-bottom:15px;
     <p id="kpiCuponesEntregados">0</p>
 </div>
 
+</div>
+
+<!-- 📊 VENTAS POR SEMANA -->
+<div class="card">
+    <h3 style="text-align:center;color:black;">
+        📊 Ventas por Semana
+    </h3>
+    <p style="text-align:center;color:#666;font-size:13px;margin-top:-5px;">
+        Últimas 7 semanas · de lunes a domingo
+    </p>
+    <div style="height:260px;position:relative;">
+        <canvas id="graficoVentasSemana"></canvas>
+    </div>
 </div>
 
 <div class="card">
@@ -5899,7 +5977,7 @@ position:relative;
 <!-- 🏷️ VENTAS POR MARCA -->
 <div class="card">
     <h3 style="text-align:center;color:black;">
-        🏷️ Ventas por Marca
+        🏷️ Balones vendidos por Marca
     </h3>
     <canvas id="graficoMarcas"></canvas>
 </div>
@@ -5907,7 +5985,7 @@ position:relative;
 <!-- 🔧 VÁLVULAS -->
 <div class="card">
     <h3 style="text-align:center;color:black;">
-        🔧 Ventas por Tipo de Válvula
+        🔧 Balones vendidos por Tipo de Válvula
     </h3>
     <canvas id="graficoValvulas"></canvas>
 </div>
