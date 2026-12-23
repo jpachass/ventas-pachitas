@@ -4413,11 +4413,29 @@ console.table(combinaciones);
             // COMPRAS DEL PRODUCTO
             //--------------------------------------------------
 
-            const comprasProducto = compras.filter(c =>
+            const normalizarClaveStock = (marcaValor, valvulaValor) =>
+                String(marcaValor || "").trim().toUpperCase().replace(/_/g, " ").replace(/\s+/g, " ") + "|" +
+                String(valvulaValor || "").trim().toUpperCase();
 
-                c.stockId === id
+            const comprasProducto = compras.filter(c => {
 
-            );
+                if (c.stockId && c.stockId === id) return true;
+
+                // Compatibilidad con compras registradas sin stockId coincidente:
+                // intenta relacionarlas por marca y válvula.
+                let marcaCompra = c.marca || "";
+                let valvulaCompra = c.valvula || "";
+
+                if ((!marcaCompra || !valvulaCompra) && c.stockId) {
+                    const partesCompra = String(c.stockId).split("_");
+                    if (!valvulaCompra) valvulaCompra = partesCompra.pop() || "";
+                    if (!marcaCompra) marcaCompra = partesCompra.join(" ");
+                }
+
+                return normalizarClaveStock(marcaCompra, valvulaCompra) ===
+                    normalizarClaveStock(marca, valvula);
+
+            });
 
             //--------------------------------------------------
             // VENTAS DEL PRODUCTO
@@ -4993,9 +5011,15 @@ async function abrirAdmin(){
 const snapClientes =
     await getDocs(collection(db,"clientes"));
 
+// El dashboard financiero también necesita leer las compras.
+// Sin este tercer argumento, todos los productos aparecen sin costo.
+const snapCompras =
+    await getDocs(collection(db,"comprasStock"));
+
 generarDashboard(
     snap.docs,
-    snapClientes.docs
+    snapClientes.docs,
+    snapCompras.docs
 );
 	// 🚀 CACHE VENTAS
 	const ventasCache = [];
@@ -5306,7 +5330,7 @@ buscarAdmin.oninput=function(){
 window.ventasPorDiaGlobal = {};
 window.chartSemanal = null;
 
-function generarDashboard(docs, clientesDocs){
+function generarDashboard(docs, clientesDocs, comprasDocs = []){
     const ventasPorDia = {};
     window.ventasPorDiaGlobal = ventasPorDia;
 
@@ -5323,12 +5347,81 @@ function generarDashboard(docs, clientesDocs){
     let totalBalones = 0;
     let totalCupones = 0;
     let totalCuponesEntregados = 0;
+    let costoVentas = 0;
+    const productosSinCosto = {};
     const clientesUnicos = new Set();
 
     const hoy = new Date().toLocaleString("sv-SE", {
         timeZone:"America/Lima"
     }).slice(0,10);
     const mes = hoy.slice(0,7);
+
+    // -------------------------------------------------
+    // FINANZAS: costo promedio ponderado por marca/válvula
+    // Las compras se usan para calcular costo de mercadería,
+    // no se restan completas de las ventas.
+    // -------------------------------------------------
+    const limpiarClave = valor =>
+        String(valor || "")
+            .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+            .trim().toUpperCase()
+            .replace(/[_-]+/g, " ")
+            .replace(/\s+/g, " ");
+
+    const normalizarProducto = (marca, valvula) =>
+        limpiarClave(marca || "SIN DATO") + "|" +
+        limpiarClave(valvula || "SIN DATO");
+
+    // Convierte IDs como AZUL_GAS_PREMIUM en marca + válvula.
+    const productoDesdeStockId = stockId => {
+        const partes = limpiarClave(stockId).split(" ").filter(Boolean);
+        if (partes.length < 2) return null;
+        const valvula = partes.pop();
+        return { marca: partes.join(" "), valvula };
+    };
+
+    const comprasPorProducto = {};
+    let totalCompras = 0;
+
+    comprasDocs.forEach(docu => {
+        const c = docu.data ? docu.data() : docu;
+        if(!c) return;
+
+        const cantidadCompra = Number(c.cantidad) || 0;
+        const costoUnitario = Number(c.costoUnitario ?? c.costo ?? 0) || 0;
+        const totalGuardado = Number(c.total) || 0;
+        const totalCompra = totalGuardado > 0 ? totalGuardado : (cantidadCompra * costoUnitario);
+        if(cantidadCompra <= 0 || costoUnitario <= 0 || totalCompra <= 0) return;
+
+        let marcaCompra = c.marca || "";
+        let valvulaCompra = c.valvula || "";
+        const desdeId = productoDesdeStockId(c.stockId);
+        if(desdeId) {
+            // El stockId se usa como segunda clave de identificación.
+            if(!marcaCompra) marcaCompra = desdeId.marca;
+            if(!valvulaCompra) valvulaCompra = desdeId.valvula;
+        }
+
+        const claves = new Set();
+        if(marcaCompra && valvulaCompra) {
+            claves.add(normalizarProducto(marcaCompra, valvulaCompra));
+        }
+        if(desdeId) {
+            claves.add(normalizarProducto(desdeId.marca, desdeId.valvula));
+        }
+
+        if(claves.size === 0) return;
+
+        // Sumar el importe de compra una sola vez, aunque existan alias de clave.
+        totalCompras += totalCompra;
+        claves.forEach(clave => {
+            if(!comprasPorProducto[clave]) {
+                comprasPorProducto[clave] = { cantidad:0, costoTotal:0 };
+            }
+            comprasPorProducto[clave].cantidad += cantidadCompra;
+            comprasPorProducto[clave].costoTotal += totalCompra;
+        });
+    });
 
     // Convierte fechas guardadas como "YYYY-MM-DD HH:mm:ss"
     // sin desplazar el día por diferencias de zona horaria.
@@ -5355,6 +5448,16 @@ function generarDashboard(docs, clientesDocs){
 
         totalGeneral += total;
         totalBalones += cantidad;
+
+        const claveProductoVenta = normalizarProducto(v.marca, v.valvula);
+        const compraProducto = comprasPorProducto[claveProductoVenta];
+        if(compraProducto && compraProducto.cantidad > 0){
+            const costoPromedioProducto = compraProducto.costoTotal / compraProducto.cantidad;
+            costoVentas += cantidad * costoPromedioProducto;
+        } else {
+            productosSinCosto[claveProductoVenta] =
+                (productosSinCosto[claveProductoVenta] || 0) + cantidad;
+        }
 
         if(v.ruletaID) totalCuponesEntregados++;
         if(Number(v.descuento || 0) > 0) totalCupones++;
@@ -5398,6 +5501,27 @@ function generarDashboard(docs, clientesDocs){
     document.getElementById("kpiBalones").innerText = totalBalones.toLocaleString("es-PE");
     document.getElementById("kpiCupones").innerText = totalCupones;
     document.getElementById("kpiCuponesEntregados").innerText = totalCuponesEntregados;
+
+    // Resumen financiero histórico. Como actualmente no hay gastos operativos,
+    // la ganancia neta equivale a la utilidad bruta.
+    const costosCompletos = Object.keys(productosSinCosto).length === 0;
+    const utilidadBruta = totalGeneral - costoVentas;
+    const gananciaNeta = utilidadBruta; // Actualmente no hay gastos operativos registrados.
+    const valorInventarioEstimado = Object.values(comprasPorProducto).reduce((s, p) => s + p.costoTotal, 0) - costoVentas;
+    const sinCostoTexto = costosCompletos
+        ? "Costos calculados con las compras registradas. No hay gastos operativos registrados."
+        : "CÁLCULO INCOMPLETO. Faltan costos para: " + Object.entries(productosSinCosto).map(([k,q]) => k.replace("|", " / ") + " (" + q + " balones vendidos)").join(", ");
+
+    const setTexto = (id, valor) => {
+        const el = document.getElementById(id);
+        if(el) el.innerText = valor;
+    };
+    setTexto("kpiCostoCompras", formatoSoles(totalCompras));
+    setTexto("kpiCostoVentas", formatoSoles(costoVentas));
+    setTexto("kpiUtilidadBruta", costosCompletos ? formatoSoles(utilidadBruta) : "INCOMPLETO");
+    setTexto("kpiGananciaNeta", costosCompletos ? formatoSoles(gananciaNeta) : "INCOMPLETO");
+    setTexto("kpiInventarioValorizado", costosCompletos ? formatoSoles(Math.max(0, valorInventarioEstimado)) : "INCOMPLETO");
+    setTexto("kpiEstadoCostos", sinCostoTexto);
 
     document.getElementById("kpiNormal").innerText =
         (balonesPorValvula["NORMAL"] || 0).toLocaleString("es-PE");
@@ -5679,9 +5803,13 @@ window.actualizarGraficoDias = function(){
     const snapClientes =
         await getDocs(collection(db,"clientes"));
 
+    const snapCompras =
+        await getDocs(collection(db,"comprasStock"));
+
     generarDashboard(
         snapVentas.docs,
-        snapClientes.docs
+        snapClientes.docs,
+        snapCompras.docs
     );
 };
 window.cerrarDashboard = () => {
@@ -5968,6 +6096,47 @@ margin-bottom:15px;
     <p id="kpiCuponesEntregados">0</p>
 </div>
 
+</div>
+
+<!-- 💼 RESUMEN FINANCIERO -->
+<div class="card" style="padding:16px;margin-bottom:20px;">
+    <h3 style="text-align:center;color:#222;margin-top:0;">💼 RESUMEN FINANCIERO HISTÓRICO</h3>
+    <p style="text-align:center;color:#666;font-size:13px;margin-top:-5px;">
+        Cálculo acumulado con las ventas y compras registradas en Pachitas.
+    </p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;">
+        <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
+            <div style="font-size:12px;color:#555;">🧾 COSTO DE COMPRAS</div>
+            <strong id="kpiCostoCompras" style="display:block;font-size:21px;color:#222;margin-top:6px;">S/. 0.00</strong>
+            <small style="color:#666;">Dinero invertido en mercadería</small>
+        </div>
+        <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
+            <div style="font-size:12px;color:#555;">📦 COSTO DE VENTAS</div>
+            <strong id="kpiCostoVentas" style="display:block;font-size:21px;color:#222;margin-top:6px;">S/. 0.00</strong>
+            <small style="color:#666;">Costo de los balones vendidos</small>
+        </div>
+        <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
+            <div style="font-size:12px;color:#555;">📈 UTILIDAD BRUTA</div>
+            <strong id="kpiUtilidadBruta" style="display:block;font-size:21px;color:#167a3e;margin-top:6px;">S/. 0.00</strong>
+            <small style="color:#666;">Ventas menos costo de ventas</small>
+        </div>
+        <div style="background:#e8f5e9;border:1px solid #81c784;border-radius:10px;padding:14px;">
+            <div style="font-size:12px;color:#256b35;">💰 GANANCIA NETA ESTIMADA</div>
+            <strong id="kpiGananciaNeta" style="display:block;font-size:23px;color:#176b32;margin-top:6px;">S/. 0.00</strong>
+            <small style="color:#256b35;">Sin gastos operativos registrados</small>
+        </div>
+        <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
+            <div style="font-size:12px;color:#555;">🏬 INVENTARIO VALORIZADO</div>
+            <strong id="kpiInventarioValorizado" style="display:block;font-size:21px;color:#222;margin-top:6px;">S/. 0.00</strong>
+            <small style="color:#666;">Compras acumuladas menos costo vendido</small>
+        </div>
+    </div>
+    <p id="kpiEstadoCostos" style="font-size:12px;color:#666;margin:12px 2px 0;text-align:center;">
+        Costos calculados con compras registradas
+    </p>
+    <p style="font-size:11px;color:#777;margin:8px 2px 0;">
+        Método: costo promedio ponderado histórico por marca y válvula. El costo total de compras no se resta íntegramente de las ventas; solo se descuenta el costo de los balones vendidos.
+    </p>
 </div>
 
 <!-- 📊 VENTAS POR SEMANA -->
