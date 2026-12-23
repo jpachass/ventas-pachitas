@@ -5312,7 +5312,9 @@ function generarDashboard(docs, clientesDocs){
 
     const ventasPorMes = {};
     const balonesPorMarca = {};
+    const facturacionPorMarca = {};
     const balonesPorValvula = {};
+    const facturacionPorValvula = {};
     const ventasPorPago = {};
 
     let totalHoy = 0;
@@ -5375,7 +5377,9 @@ function generarDashboard(docs, clientesDocs){
 
         // Para marcas y válvulas contamos BALONES, no soles.
         balonesPorMarca[marca] = (balonesPorMarca[marca] || 0) + cantidad;
+        facturacionPorMarca[marca] = (facturacionPorMarca[marca] || 0) + total;
         balonesPorValvula[valvula] = (balonesPorValvula[valvula] || 0) + cantidad;
+        facturacionPorValvula[valvula] = (facturacionPorValvula[valvula] || 0) + total;
 
         // En métodos de pago sí mostramos importe vendido.
         ventasPorPago[pago] = (ventasPorPago[pago] || 0) + total;
@@ -5554,6 +5558,48 @@ function generarDashboard(docs, clientesDocs){
             plugins:{legend:{position:"bottom"}}
         }
     });
+
+    // Rankings por cantidad de balones y facturación acumulada.
+    const renderizarRanking = (tbodyId, cantidades, importes) => {
+        const tbody = document.getElementById(tbodyId);
+        if(!tbody) return;
+        tbody.replaceChildren();
+
+        const ranking = Object.keys(cantidades).map(nombre => ({
+            nombre,
+            cantidad:Number(cantidades[nombre]) || 0,
+            importe:Number(importes[nombre]) || 0
+        })).sort((a,b) => b.cantidad - a.cantidad || b.importe - a.importe);
+
+        if(!ranking.length){
+            const fila = document.createElement("tr");
+            const celda = document.createElement("td");
+            celda.colSpan = 4;
+            celda.textContent = "Aún no hay ventas registradas.";
+            celda.style.textAlign = "center";
+            celda.style.color = "#666";
+            celda.style.padding = "14px";
+            fila.appendChild(celda);
+            tbody.appendChild(fila);
+            return;
+        }
+
+        ranking.forEach((item, indice) => {
+            const fila = document.createElement("tr");
+            [String(indice + 1), item.nombre, item.cantidad.toLocaleString("es-PE"), formatoSoles(item.importe)].forEach(valor => {
+                const celda = document.createElement("td");
+                celda.textContent = valor;
+                celda.style.color = "#222";
+                celda.style.padding = "10px";
+                celda.style.borderBottom = "1px solid #e5e5e5";
+                fila.appendChild(celda);
+            });
+            tbody.appendChild(fila);
+        });
+    };
+
+    renderizarRanking("rankingMarcas", balonesPorMarca, facturacionPorMarca);
+    renderizarRanking("rankingValvulas", balonesPorValvula, facturacionPorValvula);
 
     // Mantiene disponible el filtro del gráfico diario.
     setTimeout(() => actualizarGraficoDias(), 100);
@@ -5982,12 +6028,54 @@ position:relative;
     <canvas id="graficoMarcas"></canvas>
 </div>
 
+<!-- 🏆 RANKING POR MARCA -->
+<div class="card">
+    <h3 style="text-align:center;color:black;">🏆 Ranking de Marcas</h3>
+    <p style="text-align:center;color:#666;font-size:13px;margin-top:-5px;">
+        Ordenado por balones vendidos; también muestra la facturación.
+    </p>
+    <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;text-align:center;color:#222;background:#fff;">
+            <thead>
+                <tr>
+                    <th style="padding:10px;">#</th>
+                    <th style="padding:10px;">Marca</th>
+                    <th style="padding:10px;">Balones</th>
+                    <th style="padding:10px;">Facturación</th>
+                </tr>
+            </thead>
+            <tbody id="rankingMarcas"></tbody>
+        </table>
+    </div>
+</div>
+
 <!-- 🔧 VÁLVULAS -->
 <div class="card">
     <h3 style="text-align:center;color:black;">
         🔧 Balones vendidos por Tipo de Válvula
     </h3>
     <canvas id="graficoValvulas"></canvas>
+</div>
+
+<!-- 🏅 RANKING POR VÁLVULA -->
+<div class="card">
+    <h3 style="text-align:center;color:black;">🏅 Ranking por Tipo de Válvula</h3>
+    <p style="text-align:center;color:#666;font-size:13px;margin-top:-5px;">
+        Comparación de unidades vendidas y facturación.
+    </p>
+    <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;text-align:center;color:#222;background:#fff;">
+            <thead>
+                <tr>
+                    <th style="padding:10px;">#</th>
+                    <th style="padding:10px;">Válvula</th>
+                    <th style="padding:10px;">Balones</th>
+                    <th style="padding:10px;">Facturación</th>
+                </tr>
+            </thead>
+            <tbody id="rankingValvulas"></tbody>
+        </table>
+    </div>
 </div>
 
 <!-- 💳 PAGOS -->
