@@ -739,6 +739,7 @@ display:none;
 <option>SOL GAS</option>
 <option>Z GAS</option>
 <option>MAS GAS</option>
+<option>AZUL GAS</option>
 </select>
 
 <select id="valvula">
@@ -1164,6 +1165,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
+
 
 let clientes=[];
 async function obtenerStock(marca,valvula){
@@ -2595,7 +2597,9 @@ window.registrarCompraStock = async function(){
 
         "Z GAS":"ZETA GAS",
 
-        "MAS GAS":"MASGAS"
+        "MAS GAS":"MASGAS",
+
+        "AZUL GAS":"MASGAS"
 
     };
 
@@ -5016,10 +5020,18 @@ const snapClientes =
 const snapCompras =
     await getDocs(collection(db,"comprasStock"));
 
+const snapInventarioInicial = await getDoc(
+    doc(db,"inventarioInicial","apertura_2026_03_18")
+);
+const inventarioInicialData = snapInventarioInicial.exists()
+    ? snapInventarioInicial.data()
+    : null;
+
 generarDashboard(
     snap.docs,
     snapClientes.docs,
-    snapCompras.docs
+    snapCompras.docs,
+    inventarioInicialData
 );
 	// 🚀 CACHE VENTAS
 	const ventasCache = [];
@@ -5330,11 +5342,12 @@ buscarAdmin.oninput=function(){
 window.ventasPorDiaGlobal = {};
 window.chartSemanal = null;
 
-function generarDashboard(docs, clientesDocs, comprasDocs = []){
+function generarDashboard(docs, clientesDocs, comprasDocs = [], inventarioInicial = null){
     const ventasPorDia = {};
     window.ventasPorDiaGlobal = ventasPorDia;
 
     const ventasPorMes = {};
+    const finanzasPorMes = {};
     const balonesPorMarca = {};
     const facturacionPorMarca = {};
     const balonesPorValvula = {};
@@ -5372,6 +5385,22 @@ function generarDashboard(docs, clientesDocs, comprasDocs = []){
         limpiarClave(marca || "SIN DATO") + "|" +
         limpiarClave(valvula || "SIN DATO");
 
+    // Convierte importes guardados como número o texto monetario (S/. 1,234.50).
+    const numeroSeguro = valor => {
+        if (typeof valor === "number") return Number.isFinite(valor) ? valor : 0;
+        let t = String(valor ?? "").trim().replace(/[^\d,.-]/g, "");
+        if (!t) return 0;
+        if (t.includes(",") && t.includes(".")) {
+            t = t.lastIndexOf(",") > t.lastIndexOf(".")
+                ? t.replace(/\./g, "").replace(",", ".")
+                : t.replace(/,/g, "");
+        } else if (t.includes(",")) {
+            t = /,\d{1,2}$/.test(t) ? t.replace(",", ".") : t.replace(/,/g, "");
+        }
+        const n = Number(t);
+        return Number.isFinite(n) ? n : 0;
+    };
+
     // Convierte IDs como AZUL_GAS_PREMIUM en marca + válvula.
     const productoDesdeStockId = stockId => {
         const partes = limpiarClave(stockId).split(" ").filter(Boolean);
@@ -5382,20 +5411,46 @@ function generarDashboard(docs, clientesDocs, comprasDocs = []){
 
     const comprasPorProducto = {};
     let totalCompras = 0;
+    let totalInventarioInicial = 0;
+    const unidadesVendidasPorProducto = {};
+
+    // El saldo inicial se incorpora al costo disponible para calcular promedios,
+    // pero se mantiene separado del indicador de compras nuevas.
+    (Array.isArray(inventarioInicial?.productos) ? inventarioInicial.productos : []).forEach(p => {
+        const cantidadInicial = Number(p.cantidad) || 0;
+        const costoInicial = Number(p.costoUnitario) || 0;
+        if(cantidadInicial <= 0 || costoInicial <= 0) return;
+        const clave = normalizarProducto(p.marca, p.valvula);
+        if(!comprasPorProducto[clave]) comprasPorProducto[clave] = { cantidad:0, costoTotal:0 };
+        comprasPorProducto[clave].cantidad += cantidadInicial;
+        comprasPorProducto[clave].costoTotal += cantidadInicial * costoInicial;
+        totalInventarioInicial += cantidadInicial * costoInicial;
+    });
 
     comprasDocs.forEach(docu => {
         const c = docu.data ? docu.data() : docu;
         if(!c) return;
 
-        const cantidadCompra = Number(c.cantidad) || 0;
-        const costoUnitario = Number(c.costoUnitario ?? c.costo ?? 0) || 0;
-        const totalGuardado = Number(c.total) || 0;
-        const totalCompra = totalGuardado > 0 ? totalGuardado : (cantidadCompra * costoUnitario);
+        const cantidadCompra = numeroSeguro(c.cantidad ?? c.cant);
+        let costoUnitario = numeroSeguro(
+            c.costoUnitario ?? c.costo_unitario ?? c.costo ?? c.precioCompra ?? c.precio
+        );
+        const totalGuardado = numeroSeguro(c.total ?? c.costoTotal ?? c.totalCompra);
+
+        // Si el documento tiene cantidad y total, derivamos el unitario aunque
+        // costoUnitario falte o esté guardado con otro nombre/formato.
+        if(costoUnitario <= 0 && totalGuardado > 0 && cantidadCompra > 0){
+            costoUnitario = totalGuardado / cantidadCompra;
+        }
+        const totalCompra = totalGuardado > 0
+            ? totalGuardado
+            : (cantidadCompra * costoUnitario);
+
         if(cantidadCompra <= 0 || costoUnitario <= 0 || totalCompra <= 0) return;
 
-        let marcaCompra = c.marca || "";
-        let valvulaCompra = c.valvula || "";
-        const desdeId = productoDesdeStockId(c.stockId);
+        let marcaCompra = c.marca || c.nombreMarca || "";
+        let valvulaCompra = c.valvula || c.tipoValvula || c.tipo_valvula || "";
+        const desdeId = productoDesdeStockId(c.stockId || c.productoId || c.idStock);
         if(desdeId) {
             // El stockId se usa como segunda clave de identificación.
             if(!marcaCompra) marcaCompra = desdeId.marca;
@@ -5451,12 +5506,33 @@ function generarDashboard(docs, clientesDocs, comprasDocs = []){
 
         const claveProductoVenta = normalizarProducto(v.marca, v.valvula);
         const compraProducto = comprasPorProducto[claveProductoVenta];
+        let costoVentaRegistro = 0;
+        let costoMensualCompleto = true;
         if(compraProducto && compraProducto.cantidad > 0){
             const costoPromedioProducto = compraProducto.costoTotal / compraProducto.cantidad;
-            costoVentas += cantidad * costoPromedioProducto;
+            costoVentaRegistro = cantidad * costoPromedioProducto;
+            costoVentas += costoVentaRegistro;
+            unidadesVendidasPorProducto[claveProductoVenta] =
+                (unidadesVendidasPorProducto[claveProductoVenta] || 0) + cantidad;
         } else {
+            costoMensualCompleto = false;
             productosSinCosto[claveProductoVenta] =
                 (productosSinCosto[claveProductoVenta] || 0) + cantidad;
+        }
+
+        const mesVenta = fecha.slice(0,7);
+        if(!finanzasPorMes[mesVenta]){
+            finanzasPorMes[mesVenta] = {
+                ventas:0,
+                costoVentas:0,
+                incompletos:false
+            };
+        }
+        finanzasPorMes[mesVenta].ventas += total;
+        if(costoMensualCompleto){
+            finanzasPorMes[mesVenta].costoVentas += costoVentaRegistro;
+        } else {
+            finanzasPorMes[mesVenta].incompletos = true;
         }
 
         if(v.ruletaID) totalCuponesEntregados++;
@@ -5468,7 +5544,6 @@ function generarDashboard(docs, clientesDocs, comprasDocs = []){
 
         ventasPorDia[fecha] = (ventasPorDia[fecha] || 0) + total;
 
-        const mesVenta = fecha.slice(0,7);
         ventasPorMes[mesVenta] = (ventasPorMes[mesVenta] || 0) + total;
 
         if(fecha === hoy) totalHoy += total;
@@ -5507,21 +5582,76 @@ function generarDashboard(docs, clientesDocs, comprasDocs = []){
     const costosCompletos = Object.keys(productosSinCosto).length === 0;
     const utilidadBruta = totalGeneral - costoVentas;
     const gananciaNeta = utilidadBruta; // Actualmente no hay gastos operativos registrados.
-    const valorInventarioEstimado = Object.values(comprasPorProducto).reduce((s, p) => s + p.costoTotal, 0) - costoVentas;
+    let valorInventarioEstimado = 0;
+    const productosConSaldoNegativo = [];
+    Object.entries(comprasPorProducto).forEach(([clave,p]) => {
+        const vendidas = unidadesVendidasPorProducto[clave] || 0;
+        const saldoUnidades = p.cantidad - vendidas;
+        const costoPromedio = p.cantidad > 0 ? p.costoTotal / p.cantidad : 0;
+        if(saldoUnidades < 0) productosConSaldoNegativo.push(clave.replace("|", " / ") + ": " + Math.abs(saldoUnidades) + " balones");
+        valorInventarioEstimado += saldoUnidades * costoPromedio;
+    });
     const sinCostoTexto = costosCompletos
-        ? "Costos calculados con las compras registradas. No hay gastos operativos registrados."
+        ? "Costos calculados con inventario inicial y compras registradas. No hay gastos operativos registrados."
         : "CÁLCULO INCOMPLETO. Faltan costos para: " + Object.entries(productosSinCosto).map(([k,q]) => k.replace("|", " / ") + " (" + q + " balones vendidos)").join(", ");
+    const estadoInventario = productosConSaldoNegativo.length
+        ? " | ATENCIÓN: saldo negativo en " + productosConSaldoNegativo.join(", ")
+        : "";
 
     const setTexto = (id, valor) => {
         const el = document.getElementById(id);
         if(el) el.innerText = valor;
     };
     setTexto("kpiCostoCompras", formatoSoles(totalCompras));
+    setTexto("kpiInventarioInicial", formatoSoles(totalInventarioInicial));
     setTexto("kpiCostoVentas", formatoSoles(costoVentas));
     setTexto("kpiUtilidadBruta", costosCompletos ? formatoSoles(utilidadBruta) : "INCOMPLETO");
     setTexto("kpiGananciaNeta", costosCompletos ? formatoSoles(gananciaNeta) : "INCOMPLETO");
-    setTexto("kpiInventarioValorizado", costosCompletos ? formatoSoles(Math.max(0, valorInventarioEstimado)) : "INCOMPLETO");
-    setTexto("kpiEstadoCostos", sinCostoTexto);
+    setTexto("kpiInventarioValorizado", costosCompletos ? formatoSoles(valorInventarioEstimado) : "INCOMPLETO");
+    setTexto("kpiEstadoCostos", sinCostoTexto + estadoInventario);
+
+    const tablaMensual = document.getElementById("tablaGananciaNetaMensual");
+    if(tablaMensual){
+        tablaMensual.replaceChildren();
+        const mesesOrdenados = Object.keys(finanzasPorMes).sort();
+        if(!mesesOrdenados.length){
+            const fila = document.createElement("tr");
+            const celda = document.createElement("td");
+            celda.colSpan = 4;
+            celda.textContent = "Aún no hay ventas registradas.";
+            celda.style.cssText = "text-align:center;padding:14px;color:#666;";
+            fila.appendChild(celda);
+            tablaMensual.appendChild(fila);
+        } else {
+            mesesOrdenados.forEach(claveMes => {
+                const datosMes = finanzasPorMes[claveMes];
+                const [anio, numeroMes] = claveMes.split("-").map(Number);
+                const fechaMes = new Date(Date.UTC(anio, numeroMes - 1, 1));
+                const nombreMes = fechaMes.toLocaleDateString("es-PE", {
+                    month:"long",
+                    year:"numeric",
+                    timeZone:"UTC"
+                });
+                const gananciaMes = datosMes.ventas - datosMes.costoVentas;
+                const fila = document.createElement("tr");
+                const valores = [
+                    nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1),
+                    formatoSoles(datosMes.ventas),
+                    datosMes.incompletos ? "INCOMPLETO" : formatoSoles(datosMes.costoVentas),
+                    datosMes.incompletos ? "INCOMPLETO" : formatoSoles(gananciaMes)
+                ];
+                valores.forEach((valor, indice) => {
+                    const celda = document.createElement("td");
+                    celda.textContent = valor;
+                    celda.style.cssText = "padding:10px;border-bottom:1px solid #e5e5e5;color:#222;" +
+                        (indice === 0 ? "text-align:left;" : "text-align:right;") +
+                        (indice === 3 && !datosMes.incompletos ? "font-weight:700;color:#167a3e;" : "");
+                    fila.appendChild(celda);
+                });
+                tablaMensual.appendChild(fila);
+            });
+        }
+    }
 
     document.getElementById("kpiNormal").innerText =
         (balonesPorValvula["NORMAL"] || 0).toLocaleString("es-PE");
@@ -5806,10 +5936,20 @@ window.actualizarGraficoDias = function(){
     const snapCompras =
         await getDocs(collection(db,"comprasStock"));
 
+    // El Dashboard Ejecutivo también debe leer el inventario inicial.
+    // Antes omitía esta consulta y generaba el resumen con inventarioInicial = null.
+    const snapInventarioInicial = await getDoc(
+        doc(db,"inventarioInicial","apertura_2026_03_18")
+    );
+    const inventarioInicialData = snapInventarioInicial.exists()
+        ? snapInventarioInicial.data()
+        : null;
+
     generarDashboard(
         snapVentas.docs,
         snapClientes.docs,
-        snapCompras.docs
+        snapCompras.docs,
+        inventarioInicialData
     );
 };
 window.cerrarDashboard = () => {
@@ -6106,6 +6246,11 @@ margin-bottom:15px;
     </p>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;">
         <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
+            <div style="font-size:12px;color:#555;">🏁 INVENTARIO INICIAL</div>
+            <strong id="kpiInventarioInicial" style="display:block;font-size:21px;color:#222;margin-top:6px;">S/. 0.00</strong>
+            <small style="color:#666;">Saldo existente al 18/03/2026</small>
+        </div>
+        <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
             <div style="font-size:12px;color:#555;">🧾 COSTO DE COMPRAS</div>
             <strong id="kpiCostoCompras" style="display:block;font-size:21px;color:#222;margin-top:6px;">S/. 0.00</strong>
             <small style="color:#666;">Dinero invertido en mercadería</small>
@@ -6128,14 +6273,41 @@ margin-bottom:15px;
         <div style="background:#f3f4f6;border-radius:10px;padding:14px;">
             <div style="font-size:12px;color:#555;">🏬 INVENTARIO VALORIZADO</div>
             <strong id="kpiInventarioValorizado" style="display:block;font-size:21px;color:#222;margin-top:6px;">S/. 0.00</strong>
-            <small style="color:#666;">Compras acumuladas menos costo vendido</small>
+            <small style="color:#666;">Saldo de unidades al costo promedio</small>
         </div>
     </div>
     <p id="kpiEstadoCostos" style="font-size:12px;color:#666;margin:12px 2px 0;text-align:center;">
         Costos calculados con compras registradas
     </p>
     <p style="font-size:11px;color:#777;margin:8px 2px 0;">
-        Método: costo promedio ponderado histórico por marca y válvula. El costo total de compras no se resta íntegramente de las ventas; solo se descuenta el costo de los balones vendidos.
+        Método: costo promedio ponderado por marca y válvula, incorporando el inventario inicial del 18/03/2026 y las compras posteriores. El inventario valorizado representa las unidades restantes a su costo promedio.
+    </p>
+</div>
+
+<!-- 💰 GANANCIA NETA POR MES -->
+<div class="card" style="padding:16px;margin-bottom:20px;">
+    <h3 style="text-align:center;color:#222;margin-top:0;">💰 GANANCIA NETA POR MES</h3>
+    <p style="text-align:center;color:#666;font-size:13px;margin-top:-5px;">
+        Ventas del mes menos el costo de los balones vendidos. No incluye gastos operativos.
+    </p>
+    <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;min-width:480px;">
+            <thead>
+                <tr style="background:#263746;">
+                    <th style="text-align:left;padding:10px;">MES</th>
+                    <th style="text-align:right;padding:10px;">VENTAS</th>
+                    <th style="text-align:right;padding:10px;">COSTO DE VENTAS</th>
+                    <th style="text-align:right;padding:10px;">GANANCIA NETA</th>
+                </tr>
+            </thead>
+            <tbody id="tablaGananciaNetaMensual">
+                <tr><td colspan="4" style="text-align:center;padding:14px;color:#666;">Calculando...</td></tr>
+            </tbody>
+        </table>
+    </div>
+    <p style="font-size:11px;color:#777;margin:10px 2px 0;">
+        Se utiliza el mismo costo promedio ponderado por marca y válvula del resumen financiero histórico.
+        Los meses con productos sin costo registrado se marcarán como incompletos.
     </p>
 </div>
 
